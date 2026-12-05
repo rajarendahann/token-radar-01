@@ -146,12 +146,14 @@ export function ageDays(asOf: string, listedAt: string | null): number | null {
 function categoryMultiplier(category: string | null): number {
   if (!category) return 1.0;
   const c = category.toLowerCase();
-  if (c.includes('restak') || c.includes('liquid restaking')) return 1.35;
-  if (c.includes('lend') || c.includes('lending') || c.includes('cdp')) return 1.25;
-  if (c.includes('derivative') || c.includes('perpetual') || c.includes('options') || c.includes('synthetics')) return 1.20;
-  if (c.includes('ai') || c.includes('decentralized ai') || c.includes('agent')) return 1.30;
-  if (c.includes('dex') || c.includes('yield') || c.includes('liquidity')) return 1.15;
-  if (c.includes('bridge') || c.includes('cross chain')) return 1.10;
+  if (c.includes('restak') || c.includes('liquid restaking')) return 1.45;
+  if (c.includes('ai') || c.includes('agent') || c.includes('intelligence')) return 1.40;
+  if (c.includes('decentralized ai') || c.includes('depin')) return 1.35;
+  if (c.includes('lend') || c.includes('lending') || c.includes('cdp') || c.includes('borrow')) return 1.25;
+  if (c.includes('derivative') || c.includes('perpetual') || c.includes('options') || c.includes('synthetics') || c.includes('perp')) return 1.20;
+  if (c.includes('dex') || c.includes('amm') || c.includes('swap') || c.includes('liquidity')) return 1.15;
+  if (c.includes('bridge') || c.includes('cross chain') || c.includes('interoperability')) return 1.10;
+  if (c.includes('rwa') || c.includes('real world asset')) return 1.12;
   return 1.05;
 }
 
@@ -163,6 +165,7 @@ const DERIVATIVE_CATEGORIES = new Set([
   'restaked btc',
   'cex',
   'bridged',
+  'wrapped tokens',
 ]);
 
 const DERIVATIVE_WORDS = /\b(wrapped|staked|staking|bridged)\b/i;
@@ -291,38 +294,66 @@ function formatTvl(tvl: number): string {
 }
 
 export function generateProtocolFarmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
-  const chainsStr = p.chains.length > 0 ? p.chains.join(', ') : 'multi-chain network';
-  const catStr = p.category ? p.category : 'DeFi protocol';
-  const tvlStr = formatTvl(p.tvl_usd);
+  const chain = p.chains[0] || 'Mainnet';
   const name = p.name;
-
-  return [
-    {
-      text: `Initialize a dedicated non-custodial farming wallet funded with native assets on ${chainsStr} to interact with ${name} (${catStr}, TVL ${tvlStr}).`,
-      cost: 'approx. $5 in native gas tokens',
-      time: '10 minutes',
-    },
-    {
-      text: `Bridge and deposit capital into ${name} across supported chains (${chainsStr}), leveraging its core ${catStr} mechanisms to accumulate loyalty points and protocol credits.`,
-      cost: 'variable capital allocation ($100+ recommended) and $3-5 gas',
-      time: '20 minutes',
-    },
-    {
-      text: `Engage in weekly recurring on-chain interactions on ${name}, such as liquidity provisioning, borrowing, staking, or participating in governance proposals.`,
-      cost: '$2-4 weekly transaction fees',
-      time: '15 minutes per week',
-    },
-    {
-      text: `Maintain the position consistently over a sustained vesting window (minimum 45-60 days) to qualify for tier-1 airdrop snapshot epochs and multi-season reward multipliers.`,
-      cost: 'opportunity cost of locked liquidity',
-      time: '45 to 60 days',
-    },
-    {
-      text: `Verify reward accumulation through ${name}'s official dashboard interface and ensure compliance with security best practices before final distribution claims.`,
-      cost: 'zero fee for checking',
-      time: '10 minutes',
-    },
-  ];
+  const category = p.category || 'DeFi';
+  
+  // Estimate cost based on TVL: higher TVL = higher recommended capital to be relevant
+  // Range: $100 to $5,000
+  const recommendedCapital = Math.round(Math.max(100, Math.min(5000, p.tvl_usd / 50000)) / 50) * 50;
+  const gasEstimate = p.chains.some(c => c === 'Ethereum') ? '$30-50' : '$1-5';
+  
+  const c = category.toLowerCase();
+  
+  let actions: { text: string; cost: string; time: string; watch: string }[] = [];
+  
+  if (c.includes('lend') || c.includes('cdp') || c.includes('borrow')) {
+    actions = [
+      { text: `Deposit ${recommendedCapital} USDC into the ${name} ${chain} lending pool`, cost: `$${recommendedCapital} + ${gasEstimate} gas`, time: '10 min', watch: 'LTV limits' },
+      { text: `Borrow a small amount of ETH against your ${name} collateral to increase activity`, cost: `${gasEstimate} gas`, time: '15 min', watch: 'Liquidation price' },
+      { text: `Maintain your ${name} position for at least 30 days to build 'loyalty' score`, cost: 'Opportunity cost', time: '30 days', watch: 'Interest rates' },
+      { text: `Claim and re-stake ${name} reward points to compound your airdrop allocation`, cost: `${gasEstimate} gas`, time: '5 min', watch: 'Gas prices' },
+      { text: `Monitor the ${name} governance forum for any snapshot-related votes`, cost: '$0', time: '10 min', watch: 'Proposal deadlines' }
+    ];
+  } else if (c.includes('dex') || c.includes('amm') || c.includes('swap') || c.includes('liquidity')) {
+    actions = [
+      { text: `Provide $${recommendedCapital} liquidity to the ETH/USDC pair on ${name}`, cost: `$${recommendedCapital} + ${gasEstimate} gas`, time: '15 min', watch: 'Impermanent loss' },
+      { text: `Execute at least 3 swaps per week on ${name} to maintain active user status`, cost: `${gasEstimate} gas`, time: '5 min/week', watch: 'Slippage' },
+      { text: `Stake your ${name} LP tokens in the incentivized farm to earn bonus multipliers`, cost: `${gasEstimate} gas`, time: '10 min', watch: 'Farm APR' },
+      { text: `Bridge assets to ${chain} using the ${name} integrated bridge if available`, cost: 'Bridge fees', time: '20 min', watch: 'Confirmation times' },
+      { text: `Complete ${name} quests on Layer3 or Galxe to verify your on-chain identity`, cost: '$0-5', time: '30 min', watch: 'Quest expiration' }
+    ];
+  } else if (c.includes('derivative') || c.includes('perpetual') || c.includes('option') || c.includes('synthetics') || c.includes('perp')) {
+    actions = [
+      { text: `Open a low-leverage (1.1x) long position on ${name} with $${recommendedCapital}`, cost: `$${recommendedCapital} + ${gasEstimate} gas`, time: '15 min', watch: 'Funding rates' },
+      { text: `Deposit $${Math.floor(recommendedCapital/2)} into the ${name} liquidity vault (GLP-style)`, cost: `$${Math.floor(recommendedCapital/2)} + ${gasEstimate} gas`, time: '10 min', watch: 'Vault drawdown' },
+      { text: `Generate at least $${recommendedCapital * 5} in trading volume on ${name} monthly`, cost: 'Trading fees', time: '1 hour', watch: 'Spread' },
+      { text: `Set up a stop-loss for your ${name} trades to ensure capital preservation`, cost: '$0', time: '5 min', watch: 'Oracle latency' },
+      { text: `Follow ${name} on Twitter and join their Discord for 'Early User' roles`, cost: '$0', time: '10 min', watch: 'Role verification' }
+    ];
+  } else if (c.includes('restak') || c.includes('staking')) {
+    actions = [
+      { text: `Stake $${recommendedCapital} worth of ETH into ${name} to receive ${name} LST`, cost: `$${recommendedCapital} + ${gasEstimate} gas`, time: '10 min', watch: 'De-peg risk' },
+      { text: `Delegate your ${name} staked assets to an active operator to earn points`, cost: `${gasEstimate} gas`, time: '15 min', watch: 'Operator uptime' },
+      { text: `Re-stake your ${name} tokens into Actively Validated Services (AVS)`, cost: `${gasEstimate} gas`, time: '20 min', watch: 'Slashing conditions' },
+      { text: `Hold ${name} assets in your wallet during the random daily snapshots`, cost: 'Hold period', time: 'Daily', watch: 'Snapshot frequency' },
+      { text: `Invite friends using your ${name} referral link to boost your point generation`, cost: '$0', time: '5 min', watch: 'Referral terms' }
+    ];
+  } else {
+    actions = [
+      { text: `Bridge $${recommendedCapital} to ${chain} to begin interacting with ${name}`, cost: `$${recommendedCapital} + bridge fees`, time: '20 min', watch: 'Bridge security' },
+      { text: `Execute the primary ${category} function on ${name} with your deposited funds`, cost: `${gasEstimate} gas`, time: '15 min', watch: 'Function success' },
+      { text: `Interact with ${name} at least once every 7 days to maintain a streak`, cost: `${gasEstimate} gas`, time: '5 min/week', watch: 'Gas spikes' },
+      { text: `Maintain a minimum balance of $${Math.floor(recommendedCapital/5)} in ${name} at all times`, cost: 'Locked capital', time: 'Always', watch: 'Protocol solvency' },
+      { text: `Keep an eye on ${name} social media for the TGE (Token Generation Event) date`, cost: '$0', time: 'Daily', watch: 'Official links' }
+    ];
+  }
+  
+  return actions.map(a => ({
+    text: `${a.text}. Watch for: ${a.watch}.`,
+    cost: a.cost,
+    time: a.time
+  }));
 }
 
 export function liveRows(snapshot: Snapshot): LiveRow[] {

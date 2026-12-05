@@ -23,14 +23,14 @@ async function main() {
   await page2.waitForLoadState('networkidle');
   await page2.waitForTimeout(1000);
   await page2.click('tbody tr:first-child');
-  await page2.waitForSelector('dialog.detail[open], dialog.detail');
+  await page2.waitForSelector('dialog[open]');
   await page2.waitForTimeout(1000);
   await page2.screenshot({ path: resolve('screenshots/detail.png'), clip: { x: 0, y: 0, width: 1440, height: 1800 } });
   await page2.close();
 
   // 3. filtered.png
   const page3 = await context.newPage();
-  await page3.goto(indexPath + '#filter=category:Lending');
+  await page3.goto(indexPath + '#category=Lending');
   await page3.waitForLoadState('networkidle');
   await page3.waitForTimeout(1000);
   await page3.screenshot({ path: resolve('screenshots/filtered.png'), clip: { x: 0, y: 0, width: 1440, height: 1800 } });
