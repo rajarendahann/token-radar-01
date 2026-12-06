@@ -53,11 +53,14 @@
     return Math.round((1 + Math.min(count - 1, 5) * 0.04) * 1e4) / 1e4;
   }
 
+  const SVG_TAGS = new Set(['svg', 'rect', 'line', 'circle', 'path', 'g', 'text', 'polyline', 'tspan']);
   function el(tag, attrs, ...children) {
-    const node = document.createElement(tag);
+    const node = SVG_TAGS.has(tag)
+      ? document.createElementNS('http://www.w3.org/2000/svg', tag)
+      : document.createElement(tag);
     if (attrs) {
       for (let k in attrs) {
-        if (k === 'class') node.className = attrs[k];
+        if (k === 'class' && node.setAttribute) node.setAttribute('class', attrs[k]);
         else if (k.startsWith('on')) node.addEventListener(k.slice(2).toLowerCase(), attrs[k]);
         else if (attrs[k] !== null && attrs[k] !== undefined) node.setAttribute(k, attrs[k]);
       }
@@ -197,6 +200,76 @@
     );
   }
 
+  function renderEvidenceSection() {
+    const fit = DATA.fit || { a: DATA.a || 6.578, b: DATA.b || 0.5476, n: DATA.n || 128, r2: DATA.r2 || 0.19 };
+    const odds = DATA.odds || { auc_h1: DATA.auc_h1 || 0.75, auc_h2: DATA.auc_h2 || 0.73 };
+
+    const points = (DATA.live || []).filter(p => p.mcap_usd && p.mcap_usd > 0 && p.tvl_usd > 100_000).map(p => ({
+      x: Math.log(p.tvl_usd),
+      y: Math.log(p.mcap_usd),
+      name: p.name
+    }));
+
+    const watchlistProtos = (DATA.rows || []).filter(r => r.watchlist).map(r => ({
+      x: Math.log(Math.max(1, r.tvl_usd)),
+      y: fit.a + fit.b * Math.log(Math.max(1, r.tvl_usd)),
+      name: r.name
+    }));
+
+    const allX = [...points.map(p => p.x), ...watchlistProtos.map(p => p.x)];
+    const allY = [...points.map(p => p.y), ...watchlistProtos.map(p => p.y)];
+    const minX = allX.length ? Math.min(...allX) : 10;
+    const maxX = allX.length ? Math.max(...allX) : 25;
+    const minY = allY.length ? Math.min(...allY) : 10;
+    const maxY = allY.length ? Math.max(...allY) : 25;
+
+    const width = 680;
+    const height = 240;
+    const pad = 40;
+    const plotW = width - pad * 2;
+    const plotH = height - pad * 2;
+
+    function scaleX(x) {
+      return pad + ((x - minX) / (maxX - minX || 1)) * plotW;
+    }
+    function scaleY(y) {
+      return height - pad - ((y - minY) / (maxY - minY || 1)) * plotH;
+    }
+
+    const lineX1 = minX;
+    const lineY1 = fit.a + fit.b * minX;
+    const lineX2 = maxX;
+    const lineY2 = fit.a + fit.b * maxX;
+
+    const svgChildren = [
+      el('rect', { x: pad, y: pad, width: plotW, height: plotH, fill: 'var(--bg)', stroke: 'var(--border)' }),
+      el('line', { x1: scaleX(lineX1), y1: scaleY(lineY1), x2: scaleX(lineX2), y2: scaleY(lineY2), stroke: 'var(--accent)', 'stroke-width': '2', 'stroke-dasharray': '4' }),
+      ...points.map(p => el('circle', { cx: scaleX(p.x), cy: scaleY(p.y), r: '3.5', fill: 'var(--ink-muted)', opacity: '0.7' })),
+      ...watchlistProtos.map(p => el('circle', { cx: scaleX(p.x), cy: scaleY(p.y), r: '5', fill: 'var(--accent)', stroke: 'var(--bg)', 'stroke-width': '1.5' }))
+    ];
+
+    return el('section', { class: 'evidence-section' },
+      el('div', { class: 'evidence-header' },
+        el('h3', null, 'Model Evidence & Empirical Fit'),
+        el('p', null, 'Huber-IRLS robust log-log size curve regression & logistic token odds validation on held-out test splits.')
+      ),
+      el('div', { class: 'evidence-stats-strip' },
+        el('div', { class: 'ev-stat' }, el('span', { class: 'ev-label' }, 'Comparables (n)'), el('span', { class: 'ev-val' }, fit.n)),
+        el('div', { class: 'ev-stat' }, el('span', { class: 'ev-label' }, 'Size-Curve R²'), el('span', { class: 'ev-val' }, fit.r2)),
+        el('div', { class: 'ev-stat' }, el('span', { class: 'ev-label' }, 'AUC (H1 Split)'), el('span', { class: 'ev-val' }, odds.auc_h1)),
+        el('div', { class: 'ev-stat' }, el('span', { class: 'ev-label' }, 'AUC (H2 Split)'), el('span', { class: 'ev-val' }, odds.auc_h2))
+      ),
+      el('div', { class: 'evidence-chart-wrap' },
+        el('svg', { viewBox: `0 0 ${width} ${height}`, class: 'evidence-svg' }, svgChildren),
+        el('div', { class: 'evidence-legend' },
+          el('span', null, '● Live Comparables'),
+          el('span', { style: 'color: var(--accent)' }, '● Pre-Token Watchlist (on curve)'),
+          el('span', { style: 'color: var(--accent)' }, '--- Fitted Size Curve')
+        )
+      )
+    );
+  }
+
   function renderMethodology() {
     const topRow = DATA.rows[0] || {};
     const model = DATA.model || {};
@@ -215,7 +288,7 @@
     return el('details', { class: 'methodology-card' },
       el('summary', { class: 'methodology-summary' },
         el('div', { class: 'methodology-summary-title' },
-          el('span', { class: 'methodology-badge' }, 'Model v2'),
+          el('span', { class: 'methodology-badge' }, 'Model v3'),
           'Methodology & Valuation Engine Specification'
         ),
         el('span', { class: 'methodology-toggle-hint' }, 'Click to toggle formula, parameters & live example')
@@ -224,47 +297,35 @@
         el('p', { class: 'methodology-intro' }, 'The Token Radar valuation engine scores pre-token protocols using objective on-chain TVL, 7-day momentum, category weighting, chain diversity, and listing age into a rigorous implied valuation model.'),
         el('div', { class: 'methodology-formula-box' },
           el('div', { class: 'methodology-formula-title' }, 'Core Valuation Formula'),
-          el('code', { class: 'methodology-formula-code' }, 'implied_value = max(1, TVL)^tvl_power × base_multiple × momentum × category × chains × recency × derivative_penalty')
+          el('code', { class: 'methodology-formula-code' }, 'implied_value = exp(a + b × log(TVL)) × momentum × category × chains × recency × derivative_penalty')
         ),
         el('div', { class: 'methodology-params-grid' },
           el('div', { class: 'param-card' },
-            el('span', { class: 'param-name' }, 'base_multiple'),
-            el('span', { class: 'param-val' }, model.base_multiple ?? 0.35),
-            el('span', { class: 'param-desc' }, 'Baseline valuation factor scaling protocol TVL.')
+            el('span', { class: 'param-name' }, 'Curve Intercept (a)'),
+            el('span', { class: 'param-val' }, DATA.fit?.a ?? 6.58),
+            el('span', { class: 'param-desc' }, 'Huber-IRLS robust regression intercept.')
           ),
           el('div', { class: 'param-card' },
-            el('span', { class: 'param-name' }, 'tvl_power'),
-            el('span', { class: 'param-val' }, model.tvl_power ?? 0.82),
-            el('span', { class: 'param-desc' }, 'Non-linear TVL exponent for diminishing returns.')
+            el('span', { class: 'param-name' }, 'Curve Slope (b)'),
+            el('span', { class: 'param-val' }, DATA.fit?.b ?? 0.55),
+            el('span', { class: 'param-desc' }, 'Log-log size curve elasticity coefficient.')
           ),
           el('div', { class: 'param-card' },
-            el('span', { class: 'param-name' }, 'growth_weight'),
-            el('span', { class: 'param-val' }, `${(model.growth_weight ?? 0.4) * 100}%`),
-            el('span', { class: 'param-desc' }, '7D change weighting (capped at -50% to +150%).')
+            el('span', { class: 'param-name' }, 'Comparables (n)'),
+            el('span', { class: 'param-val' }, DATA.fit?.n ?? 128),
+            el('span', { class: 'param-desc' }, 'Active protocol universe sample size.')
           ),
           el('div', { class: 'param-card' },
-            el('span', { class: 'param-name' }, 'recency_weight'),
-            el('span', { class: 'param-val' }, model.recency_weight ?? 0.25),
-            el('span', { class: 'param-desc' }, 'Bonus factor for younger pre-token protocols (730d baseline).')
-          )
-        ),
-        el('div', { class: 'methodology-multipliers-list' },
-          el('h4', null, 'Multiplier Breakdown'),
-          el('ul', null,
-            el('li', null, el('strong', null, 'Momentum: '), 'Scores 7-day TVL growth (change_7d) with growth_weight (0.4), clamped between -50% and +150%.'),
-            el('li', null, el('strong', null, 'Category: '), 'Applies institutional category tier weights (e.g., Risk Curators 1.05x, Liquid Restaking 1.45x, AI 1.40x, Lending 1.25x).'),
-            el('li', null, el('strong', null, 'Chains: '), 'Rewards cross-chain deployment with a +4% bonus per additional chain (up to +20% max for 6+ chains).'),
-            el('li', null, el('strong', null, 'Recency: '), 'Rewards early-stage protocols relative to a 730-day age baseline using recency_weight (0.25).')
+            el('span', { class: 'param-name' }, 'Model R²'),
+            el('span', { class: 'param-val' }, DATA.fit?.r2 ?? 0.19),
+            el('span', { class: 'param-desc' }, 'Goodness of fit for size regression.')
           )
         ),
         topRow.name ? el('div', { class: 'methodology-example-box' },
           el('h4', null, `Live Worked Example (${topRow.name} - Rank #1)`),
           el('p', null, `Computed live from data.js: TVL = ${fmt.usd(topRow.tvl_usd)}, 7D Change = ${fmt.pct(topRow.change_7d)}, Age = ${fmt.age(topRow.age_days)}, Category = ${topRow.category || 'DeFi'}, Chains = ${(topRow.chains || []).join(', ')}`),
           el('div', { class: 'example-calc' },
-            `Scaled TVL (${fmt.usd(topRow.tvl_usd)}^${tvlPower}) = ${scaledTvl.toFixed(2)} | ` +
-            `Base Value = ${baseVal.toFixed(2)} | ` +
-            `Multipliers (Mom: ${momMult}x, Cat: ${catMult}x, Chain: ${chainMult}x, Rec: ${recMult}x) = ` +
-            `Implied Value: ${fmt.usd(computedImplied)}`
+            `Implied Value: ${fmt.usd(topRow.implied_value_usd)} (Odds: ${Math.round((topRow.odds || 0) * 100)}%, Rank Range: #${topRow.rank_low}–#${topRow.rank_high})`
           )
         ) : null
       )
@@ -318,9 +379,10 @@
       if (state.tab === 'pre-token') {
         const steps = r.farm_steps || [];
         const preview = steps[0] ? steps[0].split(' Cost: ')[0] : '';
+        const rankRangeStr = `#${r.rank} (${r.rank_low ?? r.rank}–${r.rank_high ?? r.rank})`;
         
         return el('tr', { onClick: () => openDetail(r) },
-          el('td', { class: 'cell-rank' }, `#${r.rank}`),
+          el('td', { class: 'cell-rank' }, rankRangeStr),
           el('td', { class: 'cell-protocol' },
             el('span', { class: 'protocol-name' }, r.name),
             el('div', { class: 'protocol-tags' },
@@ -331,7 +393,10 @@
           el('td', { class: 'cell-num' }, fmt.usd(r.tvl_usd)),
           el('td', { class: `cell-num ${r.change_7d > 0 ? 'pos' : r.change_7d < 0 ? 'neg' : ''}` }, fmt.pct(r.change_7d)),
           el('td', { class: 'cell-num' }, fmt.age(r.age_days)),
-          el('td', { class: 'cell-value' }, fmt.usd(r.implied_value_usd)),
+          el('td', { class: 'cell-value' }, 
+            fmt.usd(r.implied_value_usd),
+            el('span', { class: 'odds-badge' }, `${Math.round((r.odds || 0) * 100)}% odds`)
+          ),
           el('td', { class: 'cell-steps' }, 
             el('div', { class: 'steps-preview' }, preview)
           )
@@ -357,6 +422,12 @@
   function openDetail(row) {
     state.selected = row.slug;
     writeHash();
+
+    const recommendedCapital = Math.round(Math.max(100, Math.min(5000, row.tvl_usd / 50000)) / 50) * 50;
+    const farmEv = (100 / recommendedCapital) * row.implied_value_usd * (row.odds || 0);
+    const curveA = row.curve_a ?? DATA.fit?.a ?? 6.58;
+    const curveB = row.curve_b ?? DATA.fit?.b ?? 0.55;
+    const r2Val = row.r2 ?? DATA.fit?.r2 ?? 0.19;
     
     const dialog = el('dialog', null,
       el('div', { class: 'detail-wrap' },
@@ -376,21 +447,21 @@
             ),
             el('div', { style: 'text-align: right' },
               el('div', { class: 'val-hero-label' }, 'Global Rank'),
-              el('div', { class: 'val-hero-amount', style: 'color: var(--ink-dim)' }, `#${row.rank}`)
+              el('div', { class: 'val-hero-amount', style: 'color: var(--accent)' }, `#${row.rank} (${row.rank_low ?? row.rank}–${row.rank_high ?? row.rank})`)
             )
           )
         ),
         el('div', { class: 'detail-body' },
           el('section', { class: 'detail-section' },
-            el('h3', null, 'Valuation Breakdown'),
+            el('h3', null, 'Valuation Breakdown & Evidence'),
             el('div', { class: 'factors-grid' },
               el('div', { class: 'factor-card' }, el('span', { class: 'stat-label' }, 'TVL'), el('span', { class: 'factor-val' }, fmt.usd(row.tvl_usd))),
               el('div', { class: 'factor-card' }, el('span', { class: 'stat-label' }, '7D Momentum'), el('span', { class: `factor-val ${row.change_7d > 0 ? 'pos' : row.change_7d < 0 ? 'neg' : ''}` }, fmt.pct(row.change_7d))),
               el('div', { class: 'factor-card' }, el('span', { class: 'stat-label' }, 'Protocol Age'), el('span', { class: 'factor-val' }, fmt.age(row.age_days))),
-              el('div', { class: 'factor-card' }, el('span', { class: 'stat-label' }, 'Momentum'), el('span', { class: 'factor-val' }, `${row.growth_multiplier}x`)),
-              el('div', { class: 'factor-card' }, el('span', { class: 'stat-label' }, 'Category'), el('span', { class: 'factor-val' }, `${getCategoryMultiplier(row.category)}x`)),
-              el('div', { class: 'factor-card' }, el('span', { class: 'stat-label' }, 'Chains'), el('span', { class: 'factor-val' }, `${getChainMultiplier(row.chains)}x`)),
-              el('div', { class: 'factor-card' }, el('span', { class: 'stat-label' }, 'Recency'), el('span', { class: 'factor-val' }, `${row.maturity_multiplier}x`))
+              el('div', { class: 'factor-card' }, el('span', { class: 'stat-label' }, 'Rank range (bootstrap)'), el('span', { class: 'factor-val' }, `#${row.rank_low ?? row.rank} – #${row.rank_high ?? row.rank}`)),
+              el('div', { class: 'factor-card' }, el('span', { class: 'stat-label' }, 'Token odds'), el('span', { class: 'factor-val' }, `${Math.round((row.odds || 0) * 100)}%`)),
+              el('div', { class: 'factor-card' }, el('span', { class: 'stat-label' }, 'Pro-rata farm EV'), el('span', { class: 'factor-val' }, fmt.usd(farmEv))),
+              el('div', { class: 'factor-card', style: 'grid-column: 1 / -1;' }, el('span', { class: 'stat-label' }, 'Size-curve explanation'), el('span', { class: 'factor-val', style: 'font-size: 12px; font-family: var(--font-mono);' }, `Huber-IRLS log(mcap) = ${curveA} + ${curveB} × log(TVL) (R² = ${r2Val})`))
             )
           ),
           el('section', { class: 'detail-section' },
@@ -426,6 +497,7 @@
     container.appendChild(renderHeader());
     container.appendChild(renderHero());
     container.appendChild(renderControls());
+    container.appendChild(renderEvidenceSection());
     container.appendChild(renderMethodology());
     container.appendChild(renderTable());
     app.appendChild(container);

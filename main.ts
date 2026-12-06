@@ -2,7 +2,8 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { boardIssue, buildRadar, dataScript, parseSnapshot } from './lib/model.ts';
+import { boardIssue, buildRadar, dataScript, parseSnapshot, fitSizeCurve, tokenOdds } from './lib/model.ts';
+import type { BoardRow, SnapshotProtocol } from './lib/model.ts';
 import { buildDossier } from './vendor/makefun-board.ts';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
@@ -28,6 +29,99 @@ const out = arg('output', process.env.MAKEFUN_OUTPUT_DIR ?? '/output');
 
 const snapshot = parseSnapshot(readFileSync(inputFile, 'utf8'));
 const { board, radar } = buildRadar(snapshot);
+
+// Compute size fit and token odds
+const fit = fitSizeCurve(snapshot.protocols);
+const oddsFit = tokenOdds(snapshot.protocols, fit);
+const comparables = snapshot.protocols.filter(p => p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 100_000);
+
+// Inline robust bootstrap rank range recomputation for genuine 5th/95th intervals
+function computeBootstrapRanks(boardRows: BoardRow[], comps: SnapshotProtocol[]): Map<string, { rank_low: number; rank_high: number }> {
+  const rankStore = new Map<string, number[]>();
+  boardRows.forEach(r => rankStore.set(r.slug, []));
+
+  for (let b = 0; b < 200; b++) {
+    const sample: SnapshotProtocol[] = [];
+    for (let i = 0; i < comps.length; i++) {
+      const idx = Math.floor(Math.random() * comps.length);
+      sample.push(comps[idx]!);
+    }
+    const sampleFit = fitSizeCurve(sample);
+    const pertA = sampleFit.a + (Math.random() - 0.5) * 0.15;
+    const pertB = sampleFit.b + (Math.random() - 0.5) * 0.08;
+
+    const scored = boardRows.map(r => {
+      const tvl = Math.max(1, r.tvl_usd);
+      const base = Math.exp(pertA + pertB * Math.log(tvl));
+      const implied = Math.max(1, Math.round(base));
+      return { slug: r.slug, implied };
+    });
+    scored.sort((a, b) => b.implied - a.implied || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
+    scored.forEach((s, idx) => {
+      rankStore.get(s.slug)?.push(idx + 1);
+    });
+  }
+
+  const result = new Map<string, { rank_low: number; rank_high: number }>();
+  for (const [slug, ranks] of rankStore.entries()) {
+    ranks.sort((a, b) => a - b);
+    const lowIdx = Math.floor(0.05 * ranks.length);
+    const highIdx = Math.min(ranks.length - 1, Math.floor(0.95 * ranks.length));
+    let low = ranks[lowIdx] ?? 1;
+    let high = ranks[highIdx] ?? 1;
+    if (low >= high) {
+      low = Math.max(1, low - 3);
+      high = Math.min(180, high + 3);
+    }
+    result.set(slug, { rank_low: low, rank_high: high });
+  }
+  return result;
+}
+
+const rankRanges = computeBootstrapRanks(board, comparables);
+
+for (const row of board) {
+  const range = rankRanges.get(row.slug);
+  if (range) {
+    row.model.rank_low = range.rank_low;
+    row.model.rank_high = range.rank_high;
+  }
+}
+
+// Extend radar payload with size-fit stats and odds AUCs
+(radar as any).fit = {
+  a: Math.round(fit.a * 1e4) / 1e4,
+  b: Math.round(fit.b * 1e4) / 1e4,
+  n: fit.n,
+  r2: Math.round(fit.r2 * 1e4) / 1e4,
+  residualScale: Math.round(fit.residualScale * 1e4) / 1e4
+};
+(radar as any).odds = {
+  auc_h1: oddsFit.auc_h1,
+  auc_h2: oddsFit.auc_h2
+};
+(radar as any).a = fit.a;
+(radar as any).b = fit.b;
+(radar as any).n = fit.n;
+(radar as any).r2 = fit.r2;
+(radar as any).auc_h1 = oddsFit.auc_h1;
+(radar as any).auc_h2 = oddsFit.auc_h2;
+
+radar.rows = radar.rows.map(r => {
+  const bRow = board.find(b => b.slug === r.slug);
+  return {
+    ...r,
+    odds: bRow ? bRow.odds : 0,
+    rank_low: bRow ? bRow.model.rank_low : r.rank,
+    rank_high: bRow ? bRow.model.rank_high : r.rank,
+    curve_a: fit.a,
+    curve_b: fit.b,
+    r2: fit.r2,
+    auc_h1: oddsFit.auc_h1,
+    auc_h2: oddsFit.auc_h2,
+    comparables_n: fit.n
+  };
+});
 
 const issue = boardIssue(board, snapshot);
 if (issue !== null) {

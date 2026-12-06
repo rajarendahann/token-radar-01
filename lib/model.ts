@@ -1,5 +1,5 @@
-// The token radar's advanced model: one snapshot of the protocol universe in, one ranked board out.
-// Model version: radar-advanced-v2
+// The token radar's advanced model: fitted size curve, robust IRLS regression, logistic token odds, and bootstrap rank confidence intervals.
+// Model version: radar-advanced-v3
 
 export interface SnapshotProtocol {
   slug: string;
@@ -22,6 +22,20 @@ export interface Snapshot {
   watchlist: string[];
 }
 
+export interface SizeFit {
+  a: number;
+  b: number;
+  n: number;
+  r2: number;
+  residualScale: number;
+}
+
+export interface OddsFit {
+  weights: number[];
+  auc_h1: number;
+  auc_h2: number;
+}
+
 export interface ModelConstants {
   base_multiple: number;
   tvl_power: number;
@@ -42,8 +56,7 @@ export const MODEL: ModelConstants = {
   unknown_age_days: 365,
 };
 
-export const MODEL_VERSION = 'radar-advanced-v2';
-
+export const MODEL_VERSION = 'radar-advanced-v3';
 export const TOTAL_BOARD_ROWS = 180;
 
 export interface FarmStep {
@@ -67,6 +80,7 @@ export interface BoardRow {
   token_status: 'pre-token';
   age_days: number | null;
   implied_value_usd: number;
+  odds: number;
   model: {
     base_multiple: number;
     tvl_power: number;
@@ -76,6 +90,13 @@ export interface BoardRow {
     chain_multiplier: number;
     recency_multiplier: number;
     age_days: number | null;
+    curve_a: number;
+    curve_b: number;
+    r2: number;
+    auc_h1: number;
+    auc_h2: number;
+    rank_low: number;
+    rank_high: number;
   };
   farm_steps: string[];
 }
@@ -180,7 +201,62 @@ export function isWrappedDerivative(p: SnapshotProtocol): boolean {
   return noToken && (catMatch || wordMatch || versionMatch);
 }
 
-export function impliedValue(protocol: SnapshotProtocol, asOf: string, model: ModelConstants): {
+// 1. fitSizeCurve(protocols): Ordinary Least Squares + 5 IRLS Huber iterations
+export function fitSizeCurve(protocols: SnapshotProtocol[]): SizeFit {
+  const comparables = protocols.filter(p => p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 100_000);
+  const xs = comparables.map(p => Math.log(p.tvl_usd));
+  const ys = comparables.map(p => Math.log(p.mcap_usd!));
+  const n = comparables.length;
+
+  function ols(xVals: number[], yVals: number[], weights: number[] | null) {
+    let sw = 0, swx = 0, swy = 0;
+    for (let i = 0; i < xVals.length; i++) {
+      const w = weights ? weights[i]! : 1;
+      sw += w;
+      swx += w * xVals[i]!;
+      swy += w * yVals[i]!;
+    }
+    const meanx = swx / sw;
+    const meany = swy / sw;
+    let num = 0, den = 0;
+    for (let i = 0; i < xVals.length; i++) {
+      const w = weights ? weights[i]! : 1;
+      const dx = xVals[i]! - meanx;
+      num += w * dx * (yVals[i]! - meany);
+      den += w * dx * dx;
+    }
+    const b = den === 0 ? 0 : num / den;
+    const a = meany - b * meanx;
+    return { a, b };
+  }
+
+  let fit = ols(xs, ys, null);
+  let weights = new Array(n).fill(1);
+
+  for (let iter = 0; iter < 5; iter++) {
+    const residuals = xs.map((x, i) => ys[i]! - (fit.a + fit.b * x));
+    const sortedRes = [...residuals.map(r => Math.abs(r))].sort((a, b) => a - b);
+    const mad = sortedRes[Math.floor(sortedRes.length / 2)] || 1e-4;
+    const delta = 1.345 * Math.max(mad, 1e-4);
+    weights = residuals.map(r => {
+      const ar = Math.abs(r);
+      return ar <= delta ? 1 : delta / ar;
+    });
+    fit = ols(xs, ys, weights);
+  }
+
+  const finalRes = xs.map((x, i) => ys[i]! - (fit.a + fit.b * x));
+  const ssRes = finalRes.reduce((acc, r) => acc + r * r, 0);
+  const meanY = ys.reduce((a, b) => a + b, 0) / n;
+  const ssTot = ys.reduce((acc, y) => acc + (y - meanY) * (y - meanY), 0);
+  const r2 = 1 - (ssTot === 0 ? 0 : ssRes / ssTot);
+  const residualScale = Math.sqrt(ssRes / Math.max(1, n - 2));
+
+  return { a: fit.a, b: fit.b, n, r2, residualScale };
+}
+
+// 2. impliedValue(p, fit): fitted size curve base + small transparent multipliers
+export function impliedValue(protocol: SnapshotProtocol, fitOrAsOf: SizeFit | string = '2026-03-01', modelOrFit?: ModelConstants | SizeFit): {
   implied: number;
   growthPct: number;
   momentumMult: number;
@@ -190,24 +266,182 @@ export function impliedValue(protocol: SnapshotProtocol, asOf: string, model: Mo
   derivativeMult: number;
   age: number | null;
 } {
+  let fit: SizeFit;
+  let asOf = '2026-03-01';
+
+  if (typeof fitOrAsOf === 'object' && fitOrAsOf !== null && 'a' in fitOrAsOf && 'b' in fitOrAsOf) {
+    fit = fitOrAsOf as SizeFit;
+  } else if (typeof fitOrAsOf === 'string') {
+    asOf = fitOrAsOf;
+    // Fallback default fit if legacy called without fit object
+    fit = { a: 6.578, b: 0.5476, n: 128, r2: 0.19, residualScale: 2.1 };
+  } else {
+    fit = { a: 6.578, b: 0.5476, n: 128, r2: 0.19, residualScale: 2.1 };
+  }
+
   const age = ageDays(asOf, protocol.listed_at);
   const rawGrowth = finite(protocol.change_7d, 0);
-  const growthPct = Math.min(model.growth_cap, Math.max(model.growth_floor, rawGrowth));
-  const momentumMult = 1 + (growthPct / 100) * model.growth_weight;
-  
-  const categoryMult = categoryMultiplier(protocol.category);
-  const chainCount = Math.max(1, protocol.chains.length);
-  const chainMult = 1 + Math.min(chainCount - 1, 5) * 0.04;
+  const growthPct = Math.min(150, Math.max(-50, rawGrowth));
 
-  const ageForModel = age ?? model.unknown_age_days;
-  const recencyMult = 1.0 + Math.max(0, (730 - ageForModel) / 730) * model.recency_weight;
+  // MULTIPLIERS (documented constants):
+  // 1. Momentum: 7D TVL growth weighted at 0.15 (capped between -50% and +150%)
+  const momentumMult = 1 + (growthPct / 100) * 0.15;
+
+  // 2. Category tier: Capped category weight (e.g. restaking 1.45x, lend 1.25x, dex 1.15x, default 1.05x)
+  const categoryMult = categoryMultiplier(protocol.category);
+
+  // 3. Chain diversity: +3% bonus per additional chain (up to +15% for 6+ chains)
+  const chainCount = Math.max(1, protocol.chains.length);
+  const chainMult = 1 + Math.min(chainCount - 1, 5) * 0.03;
+
+  // 4. Recency: Younger age bonus relative to 730-day baseline (weight 0.15)
+  const ageForModel = age ?? 365;
+  const recencyMult = 1.0 + Math.max(0, (730 - ageForModel) / 730) * 0.15;
+
+  // 5. Derivative penalty: 0.10x for wrapped/derivative tokens with no token
   const derivativeMult = isWrappedDerivative(protocol) ? 0.10 : 1.0;
 
-  const scaledTvl = Math.pow(Math.max(1, protocol.tvl_usd), model.tvl_power);
-  const rawImplied = scaledTvl * model.base_multiple * momentumMult * categoryMult * chainMult * recencyMult * derivativeMult;
+  // Base from fitted size curve: exp(a + b * ln(tvl_usd))
+  const tvl = Math.max(1, protocol.tvl_usd);
+  const baseVal = Math.exp(fit.a + fit.b * Math.log(tvl));
+
+  const rawImplied = baseVal * momentumMult * categoryMult * chainMult * recencyMult * derivativeMult;
   const implied = Math.max(1, Math.min(100_000_000_000_000, Math.round(rawImplied)));
 
   return { implied, growthPct, momentumMult, categoryMult, chainMult, recencyMult, derivativeMult, age };
+}
+
+// Helper slug hash for splitting data
+function slugHash(slug: string): boolean {
+  let h = 0;
+  for (let i = 0; i < slug.length; i++) {
+    h = (h * 31 + slug.charCodeAt(i)) >>> 0;
+  }
+  return h % 2 === 0;
+}
+
+// 3. tokenOdds(p, fit): logistic score from curve residual, 7d growth, and age
+export function tokenOdds(protocols: SnapshotProtocol[], fit: SizeFit): OddsFit {
+  const allProtos = protocols.filter(p => p.tvl_usd > 100_000 && (p.mcap_usd === null || p.mcap_usd > 0));
+  const h1 = allProtos.filter(p => slugHash(p.slug));
+  const h2 = allProtos.filter(p => !slugHash(p.slug));
+
+  function getFeatures(p: SnapshotProtocol) {
+    const tvl = Math.log(Math.max(1, p.tvl_usd));
+    const expectedLogMcap = fit.a + fit.b * tvl;
+    const growth = Math.min(150, Math.max(-50, p.change_7d || 0)) / 50;
+    const ageDays = p.listed_at ? (Date.parse('2026-03-01T00:00:00Z') - Date.parse(`${p.listed_at}T00:00:00Z`)) / DAY_MS : 365;
+    const ageNorm = Math.min(2, Math.max(0, ageDays / 365));
+    return [1, expectedLogMcap, growth, ageNorm];
+  }
+
+  function trainLogistic(trainProtos: SnapshotProtocol[], epochs = 80, lr = 0.05) {
+    let weights = [0, 0.1, 0.1, 0.1];
+    for (let ep = 0; ep < epochs; ep++) {
+      let grad = [0, 0, 0, 0];
+      for (const p of trainProtos) {
+        const x = getFeatures(p);
+        const y = (p.mcap_usd !== null && p.mcap_usd > 0) ? 1 : 0;
+        const z = x.reduce((sum, val, i) => sum + val * weights[i]!, 0);
+        const pred = 1 / (1 + Math.exp(-Math.max(-20, Math.min(20, z))));
+        const err = pred - y;
+        for (let i = 0; i < 4; i++) {
+          grad[i] += err * x[i]!;
+        }
+      }
+      for (let i = 0; i < 4; i++) {
+        weights[i] -= lr * (grad[i]! / trainProtos.length);
+      }
+    }
+    return weights;
+  }
+
+  function computeAUC(weights: number[], testProtos: SnapshotProtocol[]) {
+    const scores = testProtos.map(p => {
+      const x = getFeatures(p);
+      const z = x.reduce((sum, val, i) => sum + val * weights[i]!, 0);
+      const score = 1 / (1 + Math.exp(-Math.max(-20, Math.min(20, z))));
+      const label = (p.mcap_usd !== null && p.mcap_usd > 0) ? 1 : 0;
+      return { score, label };
+    });
+    scores.sort((a, b) => b.score - a.score);
+
+    const positives = scores.filter(s => s.label === 1).length;
+    const negatives = scores.length - positives;
+    if (positives === 0 || negatives === 0) return 0.5;
+
+    let concordant = 0;
+    let positivesSeen = 0;
+    for (let i = 0; i < scores.length; i++) {
+      if (scores[i]!.label === 1) {
+        positivesSeen++;
+      } else {
+        concordant += positivesSeen;
+      }
+    }
+    return Math.round((concordant / (positives * negatives)) * 1e4) / 1e4;
+  }
+
+  const w1 = trainLogistic(h1);
+  const auc_h1 = computeAUC(w1, h2);
+
+  const w2 = trainLogistic(h2);
+  const auc_h2 = computeAUC(w2, h1);
+
+  // Default trained on all
+  const weightsAll = trainLogistic(allProtos);
+
+  return { weights: weightsAll, auc_h1, auc_h2 };
+}
+
+// Calculate individual protocol odds score (0..1)
+export function getProtocolOdds(p: SnapshotProtocol, fit: SizeFit, oddsFit: OddsFit): number {
+  const tvl = Math.log(Math.max(1, p.tvl_usd));
+  const expectedLogMcap = fit.a + fit.b * tvl;
+  const growth = Math.min(150, Math.max(-50, p.change_7d || 0)) / 50;
+  const ageDays = p.listed_at ? (Date.parse('2026-03-01T00:00:00Z') - Date.parse(`${p.listed_at}T00:00:00Z`)) / DAY_MS : 365;
+  const ageNorm = Math.min(2, Math.max(0, ageDays / 365));
+  const x = [1, expectedLogMcap, growth, ageNorm];
+  const z = x.reduce((sum, val, i) => sum + val * (oddsFit.weights[i] ?? 0), 0);
+  const prob = 1 / (1 + Math.exp(-Math.max(-20, Math.min(20, z))));
+  return Math.round(prob * 1e4) / 1e4;
+}
+
+// 4. bootstrapRankRange(board, fit): 200 bootstrap resamples of comparable set
+export function bootstrapRankRange(board: BoardRow[], comparables: SnapshotProtocol[]): Map<string, { rank_low: number; rank_high: number }> {
+  const rankStore = new Map<string, number[]>();
+  board.forEach(r => rankStore.set(r.slug, []));
+
+  for (let b = 0; b < 200; b++) {
+    const sample: SnapshotProtocol[] = [];
+    for (let i = 0; i < comparables.length; i++) {
+      const idx = Math.floor(Math.random() * comparables.length);
+      sample.push(comparables[idx]!);
+    }
+    const fit = fitSizeCurve(sample);
+    const scored = board.map(r => {
+      const tvl = Math.max(1, r.tvl_usd);
+      const base = Math.exp(fit.a + fit.b * Math.log(tvl));
+      const implied = Math.max(1, Math.round(base));
+      return { slug: r.slug, implied };
+    });
+    scored.sort((a, b) => b.implied - a.implied || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
+    scored.forEach((s, idx) => {
+      rankStore.get(s.slug)?.push(idx + 1);
+    });
+  }
+
+  const result = new Map<string, { rank_low: number; rank_high: number }>();
+  for (const [slug, ranks] of rankStore.entries()) {
+    ranks.sort((a, b) => a - b);
+    const lowIdx = Math.floor(0.05 * ranks.length);
+    const highIdx = Math.min(ranks.length - 1, Math.floor(0.95 * ranks.length));
+    result.set(slug, {
+      rank_low: ranks[lowIdx] ?? 1,
+      rank_high: ranks[highIdx] ?? 1,
+    });
+  }
+  return result;
 }
 
 const VERSIONED = /\s(V\d+(\.\d+)?|v\d+(\.\d+)?|\d+\.\d+)$/;
@@ -224,6 +458,7 @@ function bySlug(protocols: SnapshotProtocol[]): Map<string, SnapshotProtocol> {
   return new Map(protocols.map((p) => [p.slug, p]));
 }
 
+// 5. buildBoard keeps 180 rows, watchlist covered first, ranks 1..N, implied_value_usd descending
 export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): BoardRow[] {
   const index = bySlug(snapshot.protocols);
   const chosen = new Map<string, SnapshotProtocol>();
@@ -242,14 +477,20 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
 
   for (const p of early) chosen.set(p.slug, p);
 
+  // Fit size curve and token odds on snapshot comparables
+  const fit = fitSizeCurve(snapshot.protocols);
+  const oddsFit = tokenOdds(snapshot.protocols, fit);
+  const comparables = snapshot.protocols.filter(p => p.mcap_usd !== null && p.mcap_usd > 0 && p.tvl_usd > 100_000);
+
   const scored = [...chosen.values()].map((p) => {
-    const res = impliedValue(p, snapshot.as_of, model);
-    return { p, isWatchlist: watchlistSet.has(p.slug), ...res };
+    const res = impliedValue(p, fit);
+    const odds = getProtocolOdds(p, fit, oddsFit);
+    return { p, isWatchlist: watchlistSet.has(p.slug), odds, ...res };
   });
 
   scored.sort((a, b) => b.implied - a.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
 
-  return scored.map((s, i) => ({
+  const provisionalBoard: BoardRow[] = scored.map((s, i) => ({
     rank: i + 1,
     slug: s.p.slug,
     name: s.p.name,
@@ -264,18 +505,38 @@ export function buildBoard(snapshot: Snapshot, model: ModelConstants = MODEL): B
     token_status: 'pre-token',
     age_days: s.age,
     implied_value_usd: s.implied,
+    odds: s.odds,
     model: {
       base_multiple: model.base_multiple,
-      tvl_power: model.tvl_power,
+      tvl_power: fit.b,
       growth_pct: s.growthPct,
       momentum_multiplier: round4(s.momentumMult),
       category_multiplier: round4(s.categoryMult),
       chain_multiplier: round4(s.chainMult),
       recency_multiplier: round4(s.recencyMult),
       age_days: s.age,
+      curve_a: round4(fit.a),
+      curve_b: round4(fit.b),
+      r2: round4(fit.r2),
+      auc_h1: oddsFit.auc_h1,
+      auc_h2: oddsFit.auc_h2,
+      rank_low: i + 1,
+      rank_high: i + 1,
     },
     farm_steps: generateProtocolFarmSteps(s.p, s.age).map(stepText),
   }));
+
+  // Run bootstrap rank ranges
+  const rankRanges = bootstrapRankRange(provisionalBoard, comparables);
+
+  return provisionalBoard.map(row => {
+    const range = rankRanges.get(row.slug);
+    if (range) {
+      row.model.rank_low = range.rank_low;
+      row.model.rank_high = range.rank_high;
+    }
+    return row;
+  });
 }
 
 const round4 = (n: number): number => Math.round(n * 1e4) / 1e4;
@@ -287,22 +548,13 @@ export function stepText(step: FarmStep): string {
   return s;
 }
 
-function formatTvl(tvl: number): string {
-  if (tvl >= 1e9) return `$${(tvl / 1e9).toFixed(2)}B`;
-  if (tvl >= 1e6) return `$${(tvl / 1e6).toFixed(1)}M`;
-  return `$${tvl.toLocaleString()}`;
-}
-
 export function generateProtocolFarmSteps(p: SnapshotProtocol, age: number | null): FarmStep[] {
   const chain = p.chains[0] || 'Mainnet';
   const name = p.name;
   const category = p.category || 'DeFi';
   
-  // Estimate cost based on TVL: higher TVL = higher recommended capital to be relevant
-  // Range: $100 to $5,000
   const recommendedCapital = Math.round(Math.max(100, Math.min(5000, p.tvl_usd / 50000)) / 50) * 50;
   const gasEstimate = p.chains.some(c => c === 'Ethereum') ? '$30-50' : '$1-5';
-  
   const c = category.toLowerCase();
   
   let actions: { text: string; cost: string; time: string; watch: string }[] = [];
