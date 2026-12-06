@@ -339,6 +339,38 @@ export function generateProtocolFarmSteps(p: SnapshotProtocol, age: number | nul
       { text: `Hold ${name} assets in your wallet during the random daily snapshots`, cost: 'Hold period', time: 'Daily', watch: 'Snapshot frequency' },
       { text: `Invite friends using your ${name} referral link to boost your point generation`, cost: '$0', time: '5 min', watch: 'Referral terms' }
     ];
+  } else if (c.includes('curator') || c.includes('risk') || c.includes('institutional') || c.includes('asset-management') || c.includes('asset management')) {
+    actions = [
+      { text: `Allocate capital across curated vaults on the ${name} application`, cost: `$${recommendedCapital} + ${gasEstimate} gas`, time: '15 min', watch: 'Vault performance' },
+      { text: `Set a curation policy and risk score for at least 2 vaults on ${name}`, cost: `${gasEstimate} gas`, time: '20 min', watch: 'Risk parameters' },
+      { text: `Stake governance tokens on ${name} to back your curation with slashing skin-in-the-game`, cost: `${gasEstimate} gas`, time: '15 min', watch: 'Slashing penalties' },
+      { text: `Conduct a weekly review of underperforming allocations on ${name}`, cost: '$0', time: '30 min/week', watch: 'Yield degradation' },
+      { text: `Monitor challenge and resolution windows on ${name} to protect curated positions`, cost: '$0', time: '10 min', watch: 'Dispute periods' }
+    ];
+  } else if (c.includes('allocator') || c.includes('capital') || c.includes('vault') || c.includes('yield') || c.includes('treasury')) {
+    actions = [
+      { text: `Allocate $${recommendedCapital} across ${name}'s vault and strategy menu across stable, blue-chip, and high-yield strategy types`, cost: `$${recommendedCapital} + ${gasEstimate} gas`, time: '15 min', watch: 'Strategy utilization' },
+      { text: `Set an allocation split across ${name} strategies matching your stated risk tolerance`, cost: `${gasEstimate} gas`, time: '10 min', watch: 'Risk parameter shifts' },
+      { text: `Enable auto-compounding of vault rewards on ${name} where offered`, cost: `${gasEstimate} gas`, time: '5 min', watch: 'Compound frequency' },
+      { text: `Review strategy performance weekly and rebalance if top strategy yield drops below portfolio average`, cost: '$0 (read-only performance review)', time: '20 min/week', watch: 'Yield degradation' },
+      { text: `Monitor withdrawal fees and lockups before each rebalance on ${name}`, cost: '$0 (pre-rebalance fee inspection)', time: '10 min', watch: 'Lockup expiry' }
+    ];
+  } else if (c.includes('oracle') || c.includes('infrastructure') || c.includes('data')) {
+    actions = [
+      { text: `Run or query the ${name} oracle and data feed on ${chain}`, cost: `${gasEstimate} gas`, time: '15 min', watch: 'Feed latency' },
+      { text: `Relay at least 10 price updates or data requests through ${name}`, cost: `${gasEstimate} gas`, time: '25 min', watch: 'Transaction costs' },
+      { text: `Stake tokens to secure the ${name} network where applicable`, cost: `$${recommendedCapital} + ${gasEstimate} gas`, time: '20 min', watch: 'Validator uptime' },
+      { text: `Report a mispriced feed via the ${name} dispute mechanism`, cost: `${gasEstimate} gas`, time: '10 min', watch: 'Dispute thresholds' },
+      { text: `Set up uptime monitoring and health checks for ${name} data services`, cost: '$0', time: '15 min', watch: 'Node connectivity' }
+    ];
+  } else if (c.includes('governance') || c.includes('dao') || c.includes('membership')) {
+    actions = [
+      { text: `Join ${name} governance with a minimum token stake`, cost: `$${recommendedCapital} + ${gasEstimate} gas`, time: '15 min', watch: 'Lockup duration' },
+      { text: `Vote on at least 2 live proposals within the ${name} DAO`, cost: `${gasEstimate} gas`, time: '10 min', watch: 'Proposal quorums' },
+      { text: `Delegate or be delegated voting power on ${name}`, cost: `${gasEstimate} gas`, time: '10 min', watch: 'Delegate reputation' },
+      { text: `Participate in forum discussion threads for ${name} improvement proposals`, cost: '$0', time: '20 min', watch: 'Community sentiment' },
+      { text: `Attend community calls and governance sync meetings for ${name}`, cost: '$0', time: '45 min', watch: 'Core team updates' }
+    ];
   } else {
     actions = [
       { text: `Bridge $${recommendedCapital} to ${chain} to begin interacting with ${name}`, cost: `$${recommendedCapital} + bridge fees`, time: '20 min', watch: 'Bridge security' },

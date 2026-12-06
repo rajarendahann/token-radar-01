@@ -14,6 +14,10 @@ async function main() {
   await page1.goto(indexPath);
   await page1.waitForLoadState('networkidle');
   await page1.waitForTimeout(1000);
+  await page1.evaluate(() => {
+    window.scrollTo(0, 0);
+  });
+  await page1.waitForTimeout(500);
   await page1.screenshot({ path: resolve('screenshots/board.png'), clip: { x: 0, y: 0, width: 1440, height: 1800 } });
   await page1.close();
 

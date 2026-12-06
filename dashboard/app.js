@@ -34,6 +34,25 @@
     }
   };
 
+  function getCategoryMultiplier(category) {
+    if (!category) return 1.0;
+    const c = category.toLowerCase();
+    if (c.includes('restak') || c.includes('liquid restaking')) return 1.45;
+    if (c.includes('ai') || c.includes('agent') || c.includes('intelligence')) return 1.40;
+    if (c.includes('decentralized ai') || c.includes('depin')) return 1.35;
+    if (c.includes('lend') || c.includes('lending') || c.includes('cdp') || c.includes('borrow')) return 1.25;
+    if (c.includes('derivative') || c.includes('perpetual') || c.includes('options') || c.includes('synthetics') || c.includes('perp')) return 1.20;
+    if (c.includes('dex') || c.includes('amm') || c.includes('swap') || c.includes('liquidity')) return 1.15;
+    if (c.includes('bridge') || c.includes('cross chain') || c.includes('interoperability')) return 1.10;
+    if (c.includes('rwa') || c.includes('real world asset')) return 1.12;
+    return 1.05;
+  }
+
+  function getChainMultiplier(chains) {
+    const count = Math.max(1, (chains || []).length);
+    return Math.round((1 + Math.min(count - 1, 5) * 0.04) * 1e4) / 1e4;
+  }
+
   function el(tag, attrs, ...children) {
     const node = document.createElement(tag);
     if (attrs) {
@@ -178,6 +197,80 @@
     );
   }
 
+  function renderMethodology() {
+    const topRow = DATA.rows[0] || {};
+    const model = DATA.model || {};
+    const tvl = topRow.tvl_usd || 0;
+    const tvlPower = model.tvl_power ?? 0.82;
+    const baseMult = model.base_multiple ?? 0.35;
+    const scaledTvl = Math.pow(Math.max(1, tvl), tvlPower);
+    const baseVal = scaledTvl * baseMult;
+    const momMult = topRow.growth_multiplier ?? 1.0;
+    const catMult = getCategoryMultiplier(topRow.category);
+    const chainMult = getChainMultiplier(topRow.chains);
+    const recMult = topRow.maturity_multiplier ?? 1.0;
+    const rawImplied = baseVal * momMult * catMult * chainMult * recMult;
+    const computedImplied = Math.max(1, Math.min(100_000_000_000_000, Math.round(rawImplied)));
+
+    return el('details', { class: 'methodology-card' },
+      el('summary', { class: 'methodology-summary' },
+        el('div', { class: 'methodology-summary-title' },
+          el('span', { class: 'methodology-badge' }, 'Model v2'),
+          'Methodology & Valuation Engine Specification'
+        ),
+        el('span', { class: 'methodology-toggle-hint' }, 'Click to toggle formula, parameters & live example')
+      ),
+      el('div', { class: 'methodology-content' },
+        el('p', { class: 'methodology-intro' }, 'The Token Radar valuation engine scores pre-token protocols using objective on-chain TVL, 7-day momentum, category weighting, chain diversity, and listing age into a rigorous implied valuation model.'),
+        el('div', { class: 'methodology-formula-box' },
+          el('div', { class: 'methodology-formula-title' }, 'Core Valuation Formula'),
+          el('code', { class: 'methodology-formula-code' }, 'implied_value = max(1, TVL)^tvl_power × base_multiple × momentum × category × chains × recency × derivative_penalty')
+        ),
+        el('div', { class: 'methodology-params-grid' },
+          el('div', { class: 'param-card' },
+            el('span', { class: 'param-name' }, 'base_multiple'),
+            el('span', { class: 'param-val' }, model.base_multiple ?? 0.35),
+            el('span', { class: 'param-desc' }, 'Baseline valuation factor scaling protocol TVL.')
+          ),
+          el('div', { class: 'param-card' },
+            el('span', { class: 'param-name' }, 'tvl_power'),
+            el('span', { class: 'param-val' }, model.tvl_power ?? 0.82),
+            el('span', { class: 'param-desc' }, 'Non-linear TVL exponent for diminishing returns.')
+          ),
+          el('div', { class: 'param-card' },
+            el('span', { class: 'param-name' }, 'growth_weight'),
+            el('span', { class: 'param-val' }, `${(model.growth_weight ?? 0.4) * 100}%`),
+            el('span', { class: 'param-desc' }, '7D change weighting (capped at -50% to +150%).')
+          ),
+          el('div', { class: 'param-card' },
+            el('span', { class: 'param-name' }, 'recency_weight'),
+            el('span', { class: 'param-val' }, model.recency_weight ?? 0.25),
+            el('span', { class: 'param-desc' }, 'Bonus factor for younger pre-token protocols (730d baseline).')
+          )
+        ),
+        el('div', { class: 'methodology-multipliers-list' },
+          el('h4', null, 'Multiplier Breakdown'),
+          el('ul', null,
+            el('li', null, el('strong', null, 'Momentum: '), 'Scores 7-day TVL growth (change_7d) with growth_weight (0.4), clamped between -50% and +150%.'),
+            el('li', null, el('strong', null, 'Category: '), 'Applies institutional category tier weights (e.g., Risk Curators 1.05x, Liquid Restaking 1.45x, AI 1.40x, Lending 1.25x).'),
+            el('li', null, el('strong', null, 'Chains: '), 'Rewards cross-chain deployment with a +4% bonus per additional chain (up to +20% max for 6+ chains).'),
+            el('li', null, el('strong', null, 'Recency: '), 'Rewards early-stage protocols relative to a 730-day age baseline using recency_weight (0.25).')
+          )
+        ),
+        topRow.name ? el('div', { class: 'methodology-example-box' },
+          el('h4', null, `Live Worked Example (${topRow.name} - Rank #1)`),
+          el('p', null, `Computed live from data.js: TVL = ${fmt.usd(topRow.tvl_usd)}, 7D Change = ${fmt.pct(topRow.change_7d)}, Age = ${fmt.age(topRow.age_days)}, Category = ${topRow.category || 'DeFi'}, Chains = ${(topRow.chains || []).join(', ')}`),
+          el('div', { class: 'example-calc' },
+            `Scaled TVL (${fmt.usd(topRow.tvl_usd)}^${tvlPower}) = ${scaledTvl.toFixed(2)} | ` +
+            `Base Value = ${baseVal.toFixed(2)} | ` +
+            `Multipliers (Mom: ${momMult}x, Cat: ${catMult}x, Chain: ${chainMult}x, Rec: ${recMult}x) = ` +
+            `Implied Value: ${fmt.usd(computedImplied)}`
+          )
+        ) : null
+      )
+    );
+  }
+
   function sortBtn(label, key) {
     const active = state.sort === key;
     return el('th', { class: 'sortable' },
@@ -294,7 +387,10 @@
               el('div', { class: 'factor-card' }, el('span', { class: 'stat-label' }, 'TVL'), el('span', { class: 'factor-val' }, fmt.usd(row.tvl_usd))),
               el('div', { class: 'factor-card' }, el('span', { class: 'stat-label' }, '7D Momentum'), el('span', { class: `factor-val ${row.change_7d > 0 ? 'pos' : row.change_7d < 0 ? 'neg' : ''}` }, fmt.pct(row.change_7d))),
               el('div', { class: 'factor-card' }, el('span', { class: 'stat-label' }, 'Protocol Age'), el('span', { class: 'factor-val' }, fmt.age(row.age_days))),
-              el('div', { class: 'factor-card' }, el('span', { class: 'stat-label' }, 'Multipliers'), el('span', { class: 'factor-val' }, `G: ${row.growth_multiplier}x / M: ${row.maturity_multiplier}x`))
+              el('div', { class: 'factor-card' }, el('span', { class: 'stat-label' }, 'Momentum'), el('span', { class: 'factor-val' }, `${row.growth_multiplier}x`)),
+              el('div', { class: 'factor-card' }, el('span', { class: 'stat-label' }, 'Category'), el('span', { class: 'factor-val' }, `${getCategoryMultiplier(row.category)}x`)),
+              el('div', { class: 'factor-card' }, el('span', { class: 'stat-label' }, 'Chains'), el('span', { class: 'factor-val' }, `${getChainMultiplier(row.chains)}x`)),
+              el('div', { class: 'factor-card' }, el('span', { class: 'stat-label' }, 'Recency'), el('span', { class: 'factor-val' }, `${row.maturity_multiplier}x`))
             )
           ),
           el('section', { class: 'detail-section' },
@@ -330,6 +426,7 @@
     container.appendChild(renderHeader());
     container.appendChild(renderHero());
     container.appendChild(renderControls());
+    container.appendChild(renderMethodology());
     container.appendChild(renderTable());
     app.appendChild(container);
 
